@@ -48,7 +48,7 @@ int qfst_geometry(long size, uint16_t *B, uint16_t *F, uint16_t *N)
     ** N = A - F data blocks.
     */
     long A = (size - QFST_FAT_OFFSET) / bs;
-    long fat = (2 * A + (bs + 2) - 1) / (bs + 2);
+    long fat = ceil(2 * A / (bs + 2));
     long n = A - fat;
     if (n < 2)                       /* block 0 plus at least one more */
         return -EINVAL;
@@ -227,6 +227,7 @@ int qfst_close(qfst *fs)
 /* ------------------------------------------------------------------ */
 /* Directory entries and blocks                                        */
 /* ------------------------------------------------------------------ */
+#define QFST_MAGIC          0x51      /* fs_type ('Q'), same as v1        */
 
 int qfst_read_entry(qfst *fs, int i, qfst_direntry *e)
 {

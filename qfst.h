@@ -68,7 +68,7 @@
 
 #pragma pack(push, 1)
 
-typedef struct {
+typedef struct {    
     uint8_t  fs_type;              /* 0x51                                */
     uint16_t total_blocks;         /* N: data blocks, including block 0   */
     uint16_t available_blocks;     /* free data blocks                    */

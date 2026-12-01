@@ -90,10 +90,52 @@ int main(int argc, char *argv[])
     **      entry 0 is QFST_FAT_RESERVED (0xFFFE, bytes fe ff).
     **   Don't touch any data block. Close the file and check for errors.
     */
-    (void)B;
-    (void)F;
-    (void)N;
-    fprintf(stderr, "mkfs_qfs: formatting is not implemented yet\n");
-    fclose(fp);
-    return 1;
+
+    qfst_superblock super_block;
+    memset(&super_block, 0, sizeof(super_block));
+    super_block.fs_type              = QFST_MAGIC;
+    super_block.total_blocks         = (uint16_t)N;
+    super_block.available_blocks     = (uint16_t)N - 1;   /* all free minus 1 */
+    super_block.bytes_per_block      = B;
+    super_block.total_direntries     = QFST_NUM_ENTRIES;
+    super_block.available_direntries = QFST_NUM_ENTRIES;        /* all free */
+    super_block.version              = QFST_VERSION;
+    super_block.fat_blocks           = F;
+    strncpy(super_block.label, label, sizeof(super_block.label) - 1);
+
+    /* label_is_valid() guaranteed it fits, leaving room for the NUL. */
+    strcpy(super_block.label, label);
+
+    if (qfs_write_superblock(fp, &super_block) != 0) {
+        fclose(fp);
+        return 1;
+    }
+
+    /* Empty the directory: 255 entries of 32 zero bytes. */
+    qfst_direntry empty;
+    memset(&empty, 0, sizeof(empty));
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        if (qfs_write_entry(fp, i, &empty) != 0) {
+            fclose(fp);
+            return 1;
+        }
+    }
+
+    /*
+    ** Mark every data block free by writing 0 to its first byte. Nothing
+    ** else in the block is touched.
+    */
+    for (long b = 0; b < super_block.total_blocks; b++) {
+        if (qfs_set_flag(fp, &super_block, (uint16_t)b, QFS_BLOCK_FREE) != 0) {
+            fclose(fp);
+            return 1;
+        }
+    }
+
+    /* fclose flushes anything still buffered; check it for errors too. */
+    if (fclose(fp) != 0) {
+        perror("fclose");
+        return 1;
+    }
+    return 0;
 }
