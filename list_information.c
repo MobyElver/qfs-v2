@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "qfst.h"
+#include <stdbool.h>
 
 /* Print one table row. Start is a string so that it can be "-". */
 static void print_row(const qfst_direntry *e)
@@ -75,13 +76,46 @@ int main(int argc, char *argv[])
     **      (qfst_read_entry, qfst_entry_in_use), in table order.
     **   3. Only if some entry's first byte is QFST_ENTRY_DELETED: a blank
     **      line, the heading "Deleted  Size  Start", and print_row() for
+    **      each deleted entry, in table order. first byte is QFST_ENTRY_DELETED: a blank
+    **      line, the heading "Deleted  Size  Start", and print_row() for
     **      each deleted entry, in table order.
     **   Set rc to a negative errno if a read fails.
     */
-    (void)label;
+
+    qfst_direntry dir[QFST_NUM_ENTRIES];
+    bool any_deleted = false;
+    for(int i = 0; i < QFST_NUM_ENTRIES && rc == 0; i++){
+        rc =  qfst_read_entry(&fs, i, &dir[i]);
+        if(rc == 0 && dir[i].filename[0] == (char)QFST_ENTRY_DELETED) any_deleted = true;
+    }
+
+    printf("%-24s%s\n", "Label:", fs.sb.label);
+    printf("%-24s%s\n", "Version", fs.sb.version);
+    printf("%-24s%s\n", "Block size", fs.sb.bytes_per_block);
+    printf("%-24s%s\n", "Total blocks:", fs.sb.total_blocks);
+    printf("%-24s%s\n", "FAT blocks", fs.sb.fat_blocks);
+    printf("%-24s%s\n", "Free blocks:", fs.sb.available_blocks);
+    printf("%-24s%s\n", "Directory entries:", fs.sb.total_direntries);
+    printf("%-24s%s\n", "Free directory entries:", fs.sb.available_direntries);
+    
     (void)print_row;
-    fprintf(stderr, "list_information: the listing is not implemented "
-            "yet\n");
+    printf("%-22s %10s %6s\n", "Name", "Size", "Start");
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        if (qfst_entry_in_use(&dir[i])) {
+            print_row(&dir[i]);
+        }    
+    }
+    
+    if (any_deleted) {
+        printf("%-22s %10s %6s\n", "Deleted", "Size", "Start");
+        
+        for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+            if ((uint8_t)dir[i].filename[0] == QFST_ENTRY_DELETED) {
+                print_row(&dir[i]);
+            }
+        }
+    }
+
     qfst_close(&fs);
     return 1;
 
