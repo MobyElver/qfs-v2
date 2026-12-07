@@ -324,6 +324,33 @@ int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
     (void)e;
     (void)blocks;
     (void)n;
+    
+    u_int32_t current_block = e->starting_block;
+    n = ceil(e->file_size / fs.sb.bytes_per_block);
+    uint16_t *out = malloc(sizeof *out * (n ? n : 1));
+    if (!out) return -ENOMEM;
+    if (n = 0) {
+        *blocks = out;
+        *n = 0;
+        return 0;
+    }
+    
+
+/*.    check every step and return -EUCLEAN if:
+**   - a block number is 0 (reserved) or >= total_blocks,
+**   - a block's FAT entry is 0x0000 (free),
+**   - a block is visited twice (a loop), or
+**   - 0xFFFF appears before the last block, or the last block's entry
+**     isn't 0xFFFF.
+*/
+    for (int i = 0; i < n; i++) {
+        if (current_block == 0 | current_block >= fs.sb.total_blocks) {
+            return -EUCLEAN;
+        }
+
+    }
+
+    
     return -ENOSYS;
 }
 
@@ -373,7 +400,7 @@ int qfst_add(qfst *fs, const char *name, const uint8_t *data,
 /*
 ** TODO: qfst_delete (spec "Operations: Delete a file"; used by
 ** delete_file).
-** Find the in-use file (-ENOENT if none) and get its chain (return the
+** Find the in-use file ( -ENOENT if none) and get its chain (return the
 ** error if it's damaged, changing nothing). Write 0xE5 over the FIRST
 ** BYTE ONLY of its entry and write the entry FIRST; then set each block's
 ** FAT entry to 0x0000, add n to available_blocks and 1 to
@@ -387,7 +414,7 @@ int qfst_delete(qfst *fs, const char *name)
 }
 
 /*
-** TODO: qfst_undelete (spec "Undelete"; used by undelete_file).
+** TODO: qfst_undelete (spec "Undelete"; used by).
 ** 1. -EINVAL if the name isn't valid; -EEXIST if it's in use.
 ** 2. In table order, look at deleted entries (first byte 0xE5) whose
 **    name is the same length as `name` and matches it after the first
@@ -403,7 +430,14 @@ int qfst_delete(qfst *fs, const char *name)
 */
 int qfst_undelete(qfst *fs, const char *name)
 {
-    (void)fs;
-    (void)name;
-    return -ENOSYS;
+    if(!qfst_name_valid(name)){
+        strerror("Invalid name");
+    }
+
+    if(qfst_entry_in_use(fs->fp)) {
+        
+    }
+    fs->sb.available_blocks;
+
+    return 1;
 }
