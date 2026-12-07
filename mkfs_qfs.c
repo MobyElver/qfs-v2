@@ -101,7 +101,6 @@ int main(int argc, char *argv[])
     super_block.available_direntries = QFST_NUM_ENTRIES;        /* all free */
     super_block.version              = QFST_VERSION;
     super_block.fat_blocks           = F;
-    strncpy(super_block.label, label, sizeof(super_block.label) - 1);
 
     /* label_is_valid() guaranteed it fits, leaving room for the NUL. */
     strcpy(super_block.label, label);
@@ -111,26 +110,29 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    /* Empty the directory: 255 entries of 32 zero bytes. */
-    qfst_direntry empty;
-    memset(&empty, 0, sizeof(empty));
-    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
-        if (qfs_write_entry(fp, i, &empty) != 0) {
-            fclose(fp);
-            return 1;
-        }
+
+    //part 2
+    uint8_t dir[QFST_NUM_ENTRIES * sizeof(qfst_direntry)];
+    memset(dir, 0, sizeof(dir));
+
+    //part 3, allocate mem to fat, if it didn't then print an error
+    size_t fat_bytes = (size_t) F * B;
+    uint8_t *fat = calloc(fat_bytes, 1);
+    if (fat == NULL){
+        fprintf(stderr, "Error, out of memory\n");
+        fclose(fp);
+        return 1;
     }
 
-    /*
-    ** Mark every data block free by writing 0 to its first byte. Nothing
-    ** else in the block is touched.
-    */
-    for (long b = 0; b < super_block.total_blocks; b++) {
-        if (qfs_set_flag(fp, &super_block, (uint16_t)b, QFS_BLOCK_FREE) != 0) {
-            fclose(fp);
-            return 1;
-        }
-    }
+    fat[0] = 0xFE;
+    fat[1] = 0xFF;
+
+    //file write
+    fseek(fp, 0, SEEK_SET) == 0;
+    fwrtie(&super_block, sizeof(super_block), 1, fp);
+    fwrite(dir, sizeof(dir), 1, fp);
+    fseek(fp, QFST_FAT_OFFSET, SEEK_SET) == 0;
+    fwrite(fat, fat_bytes, 1, fp);
 
     /* fclose flushes anything still buffered; check it for errors too. */
     if (fclose(fp) != 0) {
