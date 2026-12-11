@@ -48,7 +48,7 @@ int qfst_geometry(long size, uint16_t *B, uint16_t *F, uint16_t *N)
     ** N = A - F data blocks.
     */
     long A = (size - QFST_FAT_OFFSET) / bs;
-    long fat = ceil(2 * A / (bs + 2));
+    long fat = (2 * A + (bs + 2) - 1) / (bs + 2);
     long n = A - fat;
     if (n < 2)                       /* block 0 plus at least one more */
         return -EINVAL;
@@ -62,7 +62,8 @@ int qfst_geometry(long size, uint16_t *B, uint16_t *F, uint16_t *N)
 uint32_t qfst_blocks_needed(const qfst *fs, uint32_t size)
 {
     uint32_t B = fs->sb.bytes_per_block;
-    return (size + B - 1) / B;
+    /* Written so it can't overflow: (size + B - 1) wraps for huge sizes. */
+    return size / B + (size % B != 0);
 }
 
 long qfst_block_offset(const qfst *fs, uint16_t b)
@@ -227,7 +228,6 @@ int qfst_close(qfst *fs)
 /* ------------------------------------------------------------------ */
 /* Directory entries and blocks                                        */
 /* ------------------------------------------------------------------ */
-#define QFST_MAGIC          0x51      /* fs_type ('Q'), same as v1        */
 
 int qfst_read_entry(qfst *fs, int i, qfst_direntry *e)
 {
@@ -320,38 +320,61 @@ int qfst_write_block(qfst *fs, uint16_t b, const uint8_t *buf, uint32_t len)
 int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
                uint32_t *n)
 {
-    (void)fs;
-    (void)e;
-    (void)blocks;
-    (void)n;
-    
-    u_int32_t current_block = e->starting_block;
-    n = ceil(e->file_size / fs.sb.bytes_per_block);
-    uint16_t *out = malloc(sizeof *out * (n ? n : 1));
-    if (!out) return -ENOMEM;
-    if (n = 0) {
-        *blocks = out;
-        *n = 0;
-        return 0;
-    }
-    
+    uint32_t N = fs->sb.total_blocks;
+    uint32_t count = qfst_blocks_needed(fs, e->file_size);
+    int rc = -EUCLEAN;                  /* until the whole chain checks out */
+    uint16_t *list = NULL;
+    uint8_t *seen = NULL;
 
-/*.    check every step and return -EUCLEAN if:
-**   - a block number is 0 (reserved) or >= total_blocks,
-**   - a block's FAT entry is 0x0000 (free),
-**   - a block is visited twice (a loop), or
-**   - 0xFFFF appears before the last block, or the last block's entry
-**     isn't 0xFFFF.
-*/
-    for (int i = 0; i < n; i++) {
-        if (current_block == 0 | current_block >= fs.sb.total_blocks) {
-            return -EUCLEAN;
-        }
+    /*
+    ** Block 0 is reserved, so a file can never need more than N - 1
+    ** blocks. Rejecting a bigger count up front also keeps the walk below
+    ** short for a damaged size field.
+    */
+    if (count > N - 1)
+        return -EUCLEAN;
 
+    /* At least one slot even for an empty file, so the caller can free(). */
+    list = malloc((count ? count : 1) * sizeof(*list));
+    seen = calloc(N, 1);                /* seen[b]: block b already on chain */
+    if (list == NULL || seen == NULL) {
+        rc = -ENOMEM;
+        goto done;
     }
 
-    
-    return -ENOSYS;
+    uint32_t b = e->starting_block;
+    for (uint32_t i = 0; i < count; i++) {
+        /*
+        ** Every block we step onto must be a real data block (not 0, not
+        ** past the end), marked in use in the FAT, and not one we have
+        ** already visited -- a repeat means the chain loops.
+        */
+        if (b == 0 || b >= N || fs->fat[b] == QFST_FAT_FREE ||
+            seen[b])
+            goto done;
+        seen[b] = 1;
+        list[i] = (uint16_t)b;
+
+        /*
+        ** The chain must end exactly at the last block: 0xFFFF there and
+        ** nowhere earlier. (i + 1 == count) and (next == END) have to agree.
+        */
+        uint32_t next = fs->fat[b];
+        if ((i + 1 == count) != (next == QFST_FAT_END))
+            goto done;
+        b = next;
+    }
+    rc = 0;
+
+done:
+    free(seen);
+    if (rc < 0) {
+        free(list);
+        return rc;
+    }
+    *blocks = list;
+    *n = count;
+    return 0;
 }
 
 /*
@@ -364,12 +387,54 @@ int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
 long qfst_read_data(qfst *fs, const qfst_direntry *e, uint32_t offset,
                     uint32_t size, uint8_t *buf)
 {
-    (void)fs;
-    (void)e;
-    (void)offset;
-    (void)size;
-    (void)buf;
-    return -ENOSYS;
+    uint32_t B = fs->sb.bytes_per_block;
+    uint16_t *chain = NULL;
+    uint8_t *tmp = NULL;
+    uint32_t n = 0;
+    long rc;
+
+    /* Nothing to read at or past the end of the file. */
+    if (offset >= e->file_size)
+        return 0;
+
+    /* Never copy past file_size, however big the caller's window is. */
+    uint32_t want = e->file_size - offset;
+    if (size < want)
+        want = size;
+
+    rc = qfst_chain(fs, e, &chain, &n);
+    if (rc < 0)
+        return rc;
+
+    /*
+    ** A window can start and end in the middle of a block, so each block
+    ** is read into tmp and only the wanted part is copied out. Byte pos of
+    ** the file is byte pos % B of block chain[pos / B].
+    */
+    tmp = malloc(B);
+    if (tmp == NULL) {
+        rc = -ENOMEM;
+        goto done;
+    }
+    uint32_t done_bytes = 0;
+    while (done_bytes < want) {
+        uint32_t pos = offset + done_bytes;
+        uint32_t skip = pos % B;                /* bytes to skip in block  */
+        uint32_t len = B - skip;                /* rest of this block      */
+        if (len > want - done_bytes)
+            len = want - done_bytes;
+        rc = qfst_read_block(fs, chain[pos / B], tmp, skip + len);
+        if (rc < 0)
+            goto done;
+        memcpy(buf + done_bytes, tmp + skip, len);
+        done_bytes += len;
+    }
+    rc = done_bytes;
+
+done:
+    free(tmp);
+    free(chain);
+    return rc;
 }
 
 /*
@@ -389,18 +454,116 @@ long qfst_read_data(qfst *fs, const qfst_direntry *e, uint32_t offset,
 int qfst_add(qfst *fs, const char *name, const uint8_t *data,
              uint32_t size, uint8_t permissions)
 {
-    (void)fs;
-    (void)name;
-    (void)data;
-    (void)size;
-    (void)permissions;
-    return -ENOSYS;
+    uint32_t N = fs->sb.total_blocks;
+    uint32_t B = fs->sb.bytes_per_block;
+    uint16_t *blocks = NULL;
+    qfst_direntry e, slot_entry;
+    int slot = -1, deleted_slot = -1;
+    int rc;
+
+    /* ---- 1. Check everything first, so an error changes nothing. ---- */
+
+    if (!qfst_name_valid(name))
+        return -EINVAL;
+    rc = qfst_find(fs, name, &e);
+    if (rc >= 0)
+        return -EEXIST;
+    if (rc != -ENOENT)
+        return rc;
+
+    /*
+    ** A directory slot: prefer a never-used entry; if there is none, reuse
+    ** the first deleted one (which makes that file un-undeletable).
+    */
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        rc = qfst_read_entry(fs, i, &slot_entry);
+        if (rc < 0)
+            return rc;
+        if ((uint8_t)slot_entry.filename[0] == QFST_ENTRY_UNUSED) {
+            slot = i;
+            break;
+        }
+        if ((uint8_t)slot_entry.filename[0] == QFST_ENTRY_DELETED &&
+            deleted_slot < 0)
+            deleted_slot = i;
+    }
+    if (slot < 0)
+        slot = deleted_slot;
+    if (slot < 0)
+        return -ENOSPC;
+
+    /*
+    ** Free blocks: the n lowest-numbered ones, starting at block 1 (block 0
+    ** is reserved). The size test comes first so that blocks_needed can't
+    ** overflow for a huge size.
+    */
+    if (size > (N - 1) * B)
+        return -ENOSPC;
+    uint32_t n = qfst_blocks_needed(fs, size);
+    blocks = malloc((n ? n : 1) * sizeof(*blocks));
+    if (blocks == NULL)
+        return -ENOMEM;
+    uint32_t found = 0;
+    for (uint32_t b = 1; b < N && found < n; b++)
+        if (fs->fat[b] == QFST_FAT_FREE)
+            blocks[found++] = (uint16_t)b;
+    if (found < n) {
+        rc = -ENOSPC;
+        goto done;
+    }
+
+    /* ---- 2. Write, in the order the spec gives. ---- */
+
+    /* The data first: only the file's own bytes go into the last block. */
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t len = size - i * B;
+        if (len > B)
+            len = B;
+        rc = qfst_write_block(fs, blocks[i], data + (size_t)i * B, len);
+        if (rc < 0)
+            goto done;
+    }
+
+    /*
+    ** Then the FAT chain and the free-block count, forced out to the image
+    ** with qfst_sync. If we crash after this point the blocks are merely
+    ** lost (no file points at them), which check_qfs reports and which is
+    ** harmless -- unlike a directory entry pointing at free blocks.
+    */
+    for (uint32_t i = 0; i < n; i++)
+        fs->fat[blocks[i]] = (i + 1 < n) ? blocks[i + 1] : QFST_FAT_END;
+    fs->sb.available_blocks -= n;
+    fs->dirty = 1;
+    rc = qfst_sync(fs);
+    if (rc < 0)
+        goto done;
+
+    /* Then the directory entry. An empty file has no starting block. */
+    memset(&e, 0, sizeof(e));
+    strcpy(e.filename, name);           /* length checked: <= 22 */
+    e.permissions = permissions;
+    e.starting_block = n ? blocks[0] : QFST_NO_BLOCK;
+    e.file_size = size;
+    rc = qfst_write_entry(fs, slot, &e);
+    if (rc < 0)
+        goto done;
+
+    /* Last, the directory-entry count. */
+    fs->sb.available_direntries--;
+    fs->dirty = 1;
+    rc = qfst_sync(fs);
+    if (rc == 0)
+        rc = slot;
+
+done:
+    free(blocks);
+    return rc;
 }
 
 /*
 ** TODO: qfst_delete (spec "Operations: Delete a file"; used by
 ** delete_file).
-** Find the in-use file ( -ENOENT if none) and get its chain (return the
+** Find the in-use file (-ENOENT if none) and get its chain (return the
 ** error if it's damaged, changing nothing). Write 0xE5 over the FIRST
 ** BYTE ONLY of its entry and write the entry FIRST; then set each block's
 ** FAT entry to 0x0000, add n to available_blocks and 1 to
@@ -408,13 +571,44 @@ int qfst_add(qfst *fs, const char *name, const uint8_t *data,
 */
 int qfst_delete(qfst *fs, const char *name)
 {
-    (void)fs;
-    (void)name;
-    return -ENOSYS;
+    qfst_direntry e;
+    uint16_t *blocks = NULL;
+    uint32_t n = 0;
+
+    int idx = qfst_find(fs, name, &e);
+    if (idx < 0)
+        return idx;                     /* -ENOENT or a read error */
+
+    /* Check the chain before changing anything: a damaged file is refused. */
+    int rc = qfst_chain(fs, &e, &blocks, &n);
+    if (rc < 0)
+        return rc;
+
+    /*
+    ** The entry goes first: once its first byte is 0xE5 the file is
+    ** gone, and a crash before the FAT is updated leaves only lost blocks.
+    ** Only the first byte changes; the rest is what undelete needs.
+    */
+    e.filename[0] = (char)QFST_ENTRY_DELETED;
+    rc = qfst_write_entry(fs, idx, &e);
+    if (rc < 0)
+        goto done;
+
+    /* Then free the blocks. Their data is left in place. */
+    for (uint32_t i = 0; i < n; i++)
+        fs->fat[blocks[i]] = QFST_FAT_FREE;
+    fs->sb.available_blocks += n;
+    fs->sb.available_direntries++;
+    fs->dirty = 1;
+    rc = 0;
+
+done:
+    free(blocks);
+    return rc;
 }
 
 /*
-** TODO: qfst_undelete (spec "Undelete"; used by).
+** TODO: qfst_undelete (spec "Undelete"; used by undelete_file).
 ** 1. -EINVAL if the name isn't valid; -EEXIST if it's in use.
 ** 2. In table order, look at deleted entries (first byte 0xE5) whose
 **    name is the same length as `name` and matches it after the first
@@ -430,14 +624,74 @@ int qfst_delete(qfst *fs, const char *name)
 */
 int qfst_undelete(qfst *fs, const char *name)
 {
-    if(!qfst_name_valid(name)){
-        strerror("Invalid name");
-    }
+    uint32_t N = fs->sb.total_blocks;
+    qfst_direntry e;
+    int rc, matched = 0;
 
-    if(qfst_entry_in_use(fs->fp)) {
-        
-    }
-    fs->sb.available_blocks;
+    if (!qfst_name_valid(name))
+        return -EINVAL;
+    rc = qfst_find(fs, name, &e);
+    if (rc >= 0)
+        return -EEXIST;
+    if (rc != -ENOENT)
+        return rc;
 
-    return 1;
+    size_t len = strlen(name);
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        rc = qfst_read_entry(fs, i, &e);
+        if (rc < 0)
+            return rc;
+        if ((uint8_t)e.filename[0] != QFST_ENTRY_DELETED)
+            continue;
+
+        /*
+        ** The first character was overwritten with 0xE5, so a deleted name
+        ** matches if it has the same length and the same characters after
+        ** the first.
+        */
+        if (strnlen(e.filename, sizeof(e.filename)) != len ||
+            strncmp(e.filename + 1, name + 1, len - 1) != 0)
+            continue;
+        matched = 1;
+
+        /*
+        ** Undelete assumes the file was contiguous: blocks s .. s+n-1.
+        ** That is only safe if they are all real data blocks and all
+        ** still free. (n <= N - s is s + n <= N without overflow.)
+        */
+        uint32_t n = qfst_blocks_needed(fs, e.file_size);
+        uint32_t s = e.starting_block;
+        int can = 1;
+        if (n > 0) {
+            can = s >= 1 && s < N && n <= N - s;
+            for (uint32_t k = 0; can && k < n; k++)
+                if (fs->fat[s + k] != QFST_FAT_FREE)
+                    can = 0;
+        }
+        if (!can)
+            continue;
+
+        /* FAT and count first, forced out, as in qfst_add. */
+        for (uint32_t k = 0; k < n; k++)
+            fs->fat[s + k] = (k + 1 < n) ? (uint16_t)(s + k + 1)
+                                         : QFST_FAT_END;
+        fs->sb.available_blocks -= n;
+        fs->dirty = 1;
+        rc = qfst_sync(fs);
+        if (rc < 0)
+            return rc;
+
+        /* Then the entry, with its first character put back. */
+        e.filename[0] = name[0];
+        rc = qfst_write_entry(fs, i, &e);
+        if (rc < 0)
+            return rc;
+
+        /* Last, the directory-entry count. */
+        fs->sb.available_direntries--;
+        fs->dirty = 1;
+        rc = qfst_sync(fs);
+        return rc < 0 ? rc : i;
+    }
+    return matched ? -EBUSY : -ENOENT;
 }
