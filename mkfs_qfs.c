@@ -91,52 +91,63 @@ int main(int argc, char *argv[])
     **   Don't touch any data block. Close the file and check for errors.
     */
 
+    /*
+    ** 1. The superblock. memset first so the reserved bytes and the unused
+    **    tail of the label are 0, as the spec requires. Block 0 is
+    **    reserved, so only N - 1 blocks start out available.
+    */
     qfst_superblock super_block;
     memset(&super_block, 0, sizeof(super_block));
     super_block.fs_type              = QFST_MAGIC;
-    super_block.total_blocks         = (uint16_t)N;
-    super_block.available_blocks     = (uint16_t)N - 1;   /* all free minus 1 */
+    super_block.total_blocks         = N;
+    super_block.available_blocks     = N - 1;
     super_block.bytes_per_block      = B;
     super_block.total_direntries     = QFST_NUM_ENTRIES;
-    super_block.available_direntries = QFST_NUM_ENTRIES;        /* all free */
+    super_block.available_direntries = QFST_NUM_ENTRIES;    /* all free */
     super_block.version              = QFST_VERSION;
     super_block.fat_blocks           = F;
 
     /* label_is_valid() guaranteed it fits, leaving room for the NUL. */
     strcpy(super_block.label, label);
 
-    if (qfs_write_superblock(fp, &super_block) != 0) {
-        fclose(fp);
-        return 1;
-    }
-
-
-    //part 2
+    /* 2. The directory: 255 entries of zeros, i.e. all "never used". */
     uint8_t dir[QFST_NUM_ENTRIES * sizeof(qfst_direntry)];
     memset(dir, 0, sizeof(dir));
 
-    //part 3, allocate mem to fat, if it didn't then print an error
-    size_t fat_bytes = (size_t) F * B;
+    /*
+    ** 3. The FAT: F blocks of zeros (every block free) except entry 0,
+    **    0xFFFE, which marks block 0 as reserved. Entries are 2 bytes,
+    **    little-endian, so entry 0 is the bytes fe ff. calloc gives zeros.
+    */
+    size_t fat_bytes = (size_t)F * B;
     uint8_t *fat = calloc(fat_bytes, 1);
-    if (fat == NULL){
-        fprintf(stderr, "Error, out of memory\n");
+    if (fat == NULL) {
+        fprintf(stderr, "Error: out of memory\n");
         fclose(fp);
         return 1;
     }
+    fat[0] = QFST_FAT_RESERVED & 0xFF;
+    fat[1] = QFST_FAT_RESERVED >> 8;
 
-    fat[0] = 0xFE;
-    fat[1] = 0xFF;
-
-    //file write
-    fseek(fp, 0, SEEK_SET) == 0;
-    fwrtie(&super_block, sizeof(super_block), 1, fp);
-    fwrite(dir, sizeof(dir), 1, fp);
-    fseek(fp, QFST_FAT_OFFSET, SEEK_SET) == 0;
-    fwrite(fat, fat_bytes, 1, fp);
+    /*
+    ** Write all three pieces. The && chain stops at the first failure, and
+    ** each result is checked: an unchecked fwrite or fseek would let a
+    ** half-written image look like a success. The directory follows the
+    ** superblock directly, so only the FAT needs a seek. Data blocks are
+    ** never touched.
+    */
+    int ok = fseek(fp, 0, SEEK_SET) == 0
+          && fwrite(&super_block, sizeof(super_block), 1, fp) == 1
+          && fwrite(dir, sizeof(dir), 1, fp) == 1
+          && fseek(fp, QFST_FAT_OFFSET, SEEK_SET) == 0
+          && fwrite(fat, fat_bytes, 1, fp) == 1;
+    free(fat);
 
     /* fclose flushes anything still buffered; check it for errors too. */
-    if (fclose(fp) != 0) {
-        perror("fclose");
+    if (fclose(fp) != 0)
+        ok = 0;
+    if (!ok) {
+        fprintf(stderr, "Error: %s: can't write the image\n", argv[1]);
         return 1;
     }
     return 0;
