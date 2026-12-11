@@ -1,4 +1,13 @@
 /*
+
+Group Members: Raffaele Valentino, Reed Scampoli, & Wilson Chen
+Date: 12/11/26
+
+Brief Description: Read-only consistency checker.
+It prints one tagged line per problem (SUPERBLOCK, FAT, DIRECTORY, 
+CHAIN, CROSSLINK, LOST, COUNT) and exits 0, 1 or 2.
+
+
 ** check_qfs.c -- Check a QFS-T image for consistency (like fsck)
 **
 ** CSC310 Operating Systems -- QFS-T starter code

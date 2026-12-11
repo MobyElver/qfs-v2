@@ -1,4 +1,12 @@
 /*
+
+Group Members: Raffaele Valentino, Reed Scampoli, & Wilson Chen
+Date: 12/11/26
+
+Brief Description: Adds a local file to an image, in the order the spec requires, 
+and changes nothing if there isn't enough room.
+
+
 ** write_file.c -- Add a file to a QFS-T image
 **
 ** CSC310 Operating Systems -- QFS-T starter code
