@@ -1,4 +1,12 @@
 /*
+
+Group Members: Raffaele Valentino, Reed Scampoli, & Wilson Chen
+Date: 12/11/26
+
+Brief Description: Deletes a file by marking its directory entry 0xE5 
+and freeing its FAT entries, leaving the data in place so it can be undeleted.
+
+
 ** delete_file.c -- Delete a file from a QFS-T image
 **
 ** CSC310 Operating Systems -- QFS-T starter code

@@ -1,4 +1,13 @@
 /*
+
+Group Members: Raffaele Valentino, Reed Scampoli, & Wilson Chen
+Date: 12/11/26
+
+Brief Description: The shared library: geometry, opening and syncing an image, 
+reading and writing entries and blocks, and following a file's FAT chain. 
+It also holds the file operations: read, add, delete and undelete.
+
+
 ** qfst.c -- The QFS-T core library
 **
 ** CSC310 Operating Systems -- QFS-T (QFS version 2) starter code

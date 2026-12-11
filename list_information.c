@@ -1,4 +1,11 @@
 /*
+
+Group Members: Raffaele Valentino, Reed Scampoli, & Wilson Chen
+Date: 12/11/26
+
+Brief Description: Prints the superblock information, the in-use files, 
+and a separate table of deleted files when there are any.
+
 ** list_information.c -- Print a QFS-T image's superblock and directory
 **
 ** CSC310 Operating Systems -- QFS-T starter code

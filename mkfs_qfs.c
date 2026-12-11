@@ -1,4 +1,12 @@
 /*
+
+Group Members: Raffaele Valentino, Reed Scampoli, & Wilson Chen
+Date: 12/11/26
+
+Brief Description: Formats an existing image file. It writes the superblock, 
+an empty directory and a FAT with every block free except reserved block 0.
+
+
 ** mkfs_qfs.c -- Format a disk image as a QFS-T (version 2) file system
 **
 ** CSC310 Operating Systems -- QFS-T starter code

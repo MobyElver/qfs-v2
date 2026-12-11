@@ -1,4 +1,11 @@
 /*
+
+Group Members: Raffaele Valentino, Reed Scampoli, & Wilson Chen
+Date: 12/11/26
+
+Brief Description: Copies a file out of an image to a local file, in 64 KiB pieces.
+
+
 ** read_file.c -- Copy a file out of a QFS-T image
 **
 ** CSC310 Operating Systems -- QFS-T starter code

@@ -1,4 +1,12 @@
 /*
+
+Group Members: Raffaele Valentino, Reed Scampoli, & Wilson Chen
+Date: 12/11/26
+
+Brief Description: Restores a deleted file if its blocks are all still free, 
+assuming the file was stored contiguously.
+
+
 ** undelete_file.c -- Bring back a deleted file in a QFS-T image
 **
 ** CSC310 Operating Systems -- QFS-T starter code
