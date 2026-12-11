@@ -61,7 +61,6 @@
 #define QFST_MAX_NAME       22        /* longest file name                */
 #define QFST_MAX_LABEL      14        /* longest volume label             */
 #define QFST_DEFAULT_PERMS  0x17      /* owner rw, group r, world r       */
-#define QFS_BLOCK_FREE      0         /*flag byte of a free block         */        
 
 /* ------------------------------------------------------------------ */
 /* On-disk structures (packed: no padding between fields)              */

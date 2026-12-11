@@ -66,59 +66,51 @@ int main(int argc, char *argv[])
     label[sizeof(fs.sb.label)] = '\0';
 
     /*
-    ** TODO: print the listing in exactly the format at the top of this
-    ** file (and in the handout).
-    **   1. Eight superblock lines, each label padded to 24 columns:
-    **      printf("%-24s%s\n", "Label:", label), and so on; Block size
-    **      ends in " bytes". Print the values stored in fs.sb.
-    **   2. A blank line, the heading "Name  Size  Start" printed with
-    **      "%-22s %10s %6s\n", then print_row() for every IN-USE entry
-    **      (qfst_read_entry, qfst_entry_in_use), in table order.
-    **   3. Only if some entry's first byte is QFST_ENTRY_DELETED: a blank
-    **      line, the heading "Deleted  Size  Start", and print_row() for
-    **      each deleted entry, in table order. first byte is QFST_ENTRY_DELETED: a blank
-    **      line, the heading "Deleted  Size  Start", and print_row() for
-    **      each deleted entry, in table order.
-    **   Set rc to a negative errno if a read fails.
+    ** Read the whole directory before printing anything. That way a failed
+    ** read can't leave half a listing on stdout, and we know whether any
+    ** entry is deleted before deciding if the "Deleted" table is printed.
     */
-
     qfst_direntry dir[QFST_NUM_ENTRIES];
     bool any_deleted = false;
-    for(int i = 0; i < QFST_NUM_ENTRIES && rc == 0; i++){
-        rc =  qfst_read_entry(&fs, i, &dir[i]);
-        if(rc == 0 && dir[i].filename[0] == (char)QFST_ENTRY_DELETED) any_deleted = true;
+    for (int i = 0; i < QFST_NUM_ENTRIES && rc == 0; i++) {
+        rc = qfst_read_entry(&fs, i, &dir[i]);
+        if (rc == 0 && (uint8_t)dir[i].filename[0] == QFST_ENTRY_DELETED)
+            any_deleted = true;
+    }
+    if (rc < 0)
+        goto done;
+
+    /*
+    ** Values are printed as stored. The numeric fields are integers, so they
+    ** need %u (not %s), and the label is the NUL-terminated copy made above.
+    */
+    printf("%-24s%s\n",       "Label:", label);
+    printf("%-24s%u\n",       "Version:", fs.sb.version);
+    printf("%-24s%u bytes\n", "Block size:", fs.sb.bytes_per_block);
+    printf("%-24s%u\n",       "Total blocks:", fs.sb.total_blocks);
+    printf("%-24s%u\n",       "FAT blocks:", fs.sb.fat_blocks);
+    printf("%-24s%u\n",       "Free blocks:", fs.sb.available_blocks);
+    printf("%-24s%u\n",       "Directory entries:", fs.sb.total_direntries);
+    printf("%-24s%u\n",       "Free directory entries:",
+           fs.sb.available_direntries);
+
+    /* A blank line, then the files in use, in table order. */
+    printf("\n%-22s %10s %6s\n", "Name", "Size", "Start");
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        if (qfst_entry_in_use(&dir[i]))
+            print_row(&dir[i]);
     }
 
-    printf("%-24s%s\n", "Label:", fs.sb.label);
-    printf("%-24s%s\n", "Version", fs.sb.version);
-    printf("%-24s%s\n", "Block size", fs.sb.bytes_per_block);
-    printf("%-24s%s\n", "Total blocks:", fs.sb.total_blocks);
-    printf("%-24s%s\n", "FAT blocks", fs.sb.fat_blocks);
-    printf("%-24s%s\n", "Free blocks:", fs.sb.available_blocks);
-    printf("%-24s%s\n", "Directory entries:", fs.sb.total_direntries);
-    printf("%-24s%s\n", "Free directory entries:", fs.sb.available_direntries);
-    
-    (void)print_row;
-    printf("%-22s %10s %6s\n", "Name", "Size", "Start");
-    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
-        if (qfst_entry_in_use(&dir[i])) {
-            print_row(&dir[i]);
-        }    
-    }
-    
+    /* Deleted files (first byte 0xE5) get their own table, only if any. */
     if (any_deleted) {
-        printf("%-22s %10s %6s\n", "Deleted", "Size", "Start");
-        
+        printf("\n%-22s %10s %6s\n", "Deleted", "Size", "Start");
         for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
-            if ((uint8_t)dir[i].filename[0] == QFST_ENTRY_DELETED) {
+            if ((uint8_t)dir[i].filename[0] == QFST_ENTRY_DELETED)
                 print_row(&dir[i]);
-            }
         }
     }
 
-    qfst_close(&fs);
-    return 1;
-
+done:
     if (rc < 0)
         fprintf(stderr, "Error: %s: %s\n", argv[1], qfst_strerror(rc));
     qfst_close(&fs);
